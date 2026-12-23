@@ -30,11 +30,20 @@ CREATE TABLE dishes (
     allergens TEXT[]
 );
 
+CREATE TABLE cart_items (
+    user_id UUID REFERENCES users(id),
+    dish_id VARCHAR(10) REFERENCES dishes(id),
+    quantity INT NOT NULL DEFAULT 1,
+    PRIMARY KEY (user_id, dish_id)
+);
+
 CREATE TABLE orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES users(id),
-    status VARCHAR(20) DEFAULT 'PLACED',
+    status VARCHAR(20) DEFAULT 'PLACED', -- PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED, PREVIEW
     total_amount INT,
     confirmation_id VARCHAR(50),
+    restaurant_id VARCHAR(10) REFERENCES restaurants(id),
+    items JSONB, -- Store order items snapshot
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
