@@ -3,20 +3,30 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start:api": "node api/server.js",
+    "start:mcp": "node mcp/index.js",
+    "start:genie": "node agent/server.js",
+    "db:init": "node api/init-db.js",
+    "db:seed": "node api/seed.js",
+    "evals": "node evals/run-evals.js",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "axios": "^1.23.0",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
+    "openai": "^7.82.1",
     "pg": "^8.23.1",
-    "uuid": "^14.0.3"
+    "uuid": "^14.0.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

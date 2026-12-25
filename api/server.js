@@ -1,27 +1,37 @@
 const express = require('express');
-const { Client } = require('pg');
+const { Pool } = require('pg');
 const jwt = require('jsonwebtoken');
+const { randomBytes, scrypt: scryptCallback, timingSafeEqual } = require('node:crypto');
 const { v4: uuidv4 } = require('uuid');
+const { promisify } = require('node:util');
 const morgan = require('morgan');
 const cors = require('cors');
-require('dotenv').config();
+const path = require('node:path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
+const scrypt = promisify(scryptCallback);
 const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET;
+const CITY_COORDINATES = {
+  bengaluru: { lat: 12.9716, lng: 77.5946 },
+  mumbai: { lat: 19.076, lng: 72.8777 },
+  delhi: { lat: 28.6139, lng: 77.209 },
+  hyderabad: { lat: 17.385, lng: 78.4867 },
+  chennai: { lat: 13.0827, lng: 80.2707 },
+  pune: { lat: 18.5204, lng: 73.8567 },
+};
 if (!JWT_SECRET) {
   console.error('FATAL: JWT_SECRET environment variable is required');
   process.exit(1);
 }
 
 // Database connection
-const db = new Client({
+const db = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/twiggy',
 });
 
-db.connect()
-  .then(() => console.log('Connected to PostgreSQL'))
-  .catch(err => console.error('Database connection error:', err.stack));
+db.on('error', err => console.error('Unexpected PostgreSQL pool error:', err));
 
 // Middleware
 app.use(express.json());
@@ -63,14 +73,65 @@ function calculateEta(prepMinutes, restaurantLat, restaurantLng, userLat, userLn
   return prepMinutes + travelMinutes;
 }
 
+function getUserCoordinates(user) {
+  if (Number.isFinite(user.lat) && Number.isFinite(user.lng)) {
+    return { lat: user.lat, lng: user.lng };
+  }
+
+  return CITY_COORDINATES[String(user.city || '').toLowerCase()] || null;
+}
+
+function normalizeAllergen(allergen) {
+  const normalized = String(allergen || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const aliases = { peanuts: 'peanut', tree_nuts: 'tree_nut', nuts: 'tree_nut', soya: 'soy' };
+  return aliases[normalized] || normalized;
+}
+
+function dishRestrictionError(dish, user) {
+  if (user.diet === 'jain' && !dish.jain_friendly) return 'Dish is not Jain-friendly';
+  if (user.diet === 'veg' && dish.veg_type !== 'veg') return 'Dish is not vegetarian';
+  if (user.diet === 'eggetarian' && !['veg', 'egg'].includes(dish.veg_type)) {
+    return 'Dish contains non-vegetarian ingredients';
+  }
+
+  const dishAllergens = new Set((dish.allergens || []).map(normalizeAllergen));
+  if ((user.allergens || []).some(allergen => dishAllergens.has(normalizeAllergen(allergen)))) {
+    return 'Dish contains your allergens';
+  }
+  return null;
+}
+
+async function hashPassword(password) {
+  const salt = randomBytes(16);
+  const derivedKey = await scrypt(password, salt, 64);
+  return `scrypt:${salt.toString('hex')}:${derivedKey.toString('hex')}`;
+}
+
+async function verifyPassword(password, storedHash) {
+  const [algorithm, saltHex, hashHex] = (storedHash || '').split(':');
+  if (algorithm !== 'scrypt' || !/^[0-9a-f]{32}$/i.test(saltHex) || !/^[0-9a-f]{128}$/i.test(hashHex)) {
+    return false;
+  }
+
+  const expected = Buffer.from(hashHex, 'hex');
+  const actual = await scrypt(password, Buffer.from(saltHex, 'hex'), expected.length);
+  return timingSafeEqual(expected, actual);
+}
+
 // ==================== AUTH & EVAL TOKEN ====================
 
 // Mandatory test endpoint: POST /api/eval/token
 app.post('/api/eval/token', async (req, res) => {
   try {
-    const { diet, allergens, city, budget } = req.body;
+    const { diet, allergens, city, budget, address, lat, lng } = req.body || {};
 
-    if (!diet || !city || !budget) {
+    if (!diet || typeof city !== 'string' || !city.trim() ||
+        !Number.isInteger(budget) || budget < 1 ||
+        (allergens !== undefined && (!Array.isArray(allergens) || allergens.some(a => typeof a !== 'string'))) ||
+        (address !== undefined && typeof address !== 'string') ||
+        (lat !== undefined && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+        (lng !== undefined && (!Number.isFinite(lng) || lng < -180 || lng > 180)) ||
+        ((lat === undefined) !== (lng === undefined))) {
       return res.status(400).json({ error: 'Missing required profile fields: diet, allergens, city, budget' });
     }
 
@@ -79,14 +140,26 @@ app.post('/api/eval/token', async (req, res) => {
       return res.status(400).json({ error: 'Invalid diet type' });
     }
 
+    const cityName = city.trim();
+    const coordinates = getUserCoordinates({ city: cityName, lat, lng }) || { lat: null, lng: null };
     const email = `eval_${uuidv4()}@twiggy.test`;
     const result = await db.query(
-      'INSERT INTO users (email, diet_type, allergens, default_budget, city) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [email, diet, allergens || [], budget, city]
+      `INSERT INTO users (email, diet_type, allergens, default_budget, city, address, lat, lng)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [email, diet, (allergens || []).map(normalizeAllergen), budget, cityName, address || null, coordinates.lat, coordinates.lng]
     );
 
     const userId = result.rows[0].id;
-    const token = jwt.sign({ userId, diet, allergens: allergens || [], budget, city }, JWT_SECRET, { expiresIn: '24h' });
+    const token = jwt.sign({
+      userId,
+      isEval: true,
+      diet,
+      allergens: (allergens || []).map(normalizeAllergen),
+      budget,
+      city: cityName,
+      address: address || null,
+      ...coordinates,
+    }, JWT_SECRET, { expiresIn: '24h' });
 
     res.json({ token });
   } catch (err) {
@@ -95,16 +168,76 @@ app.post('/api/eval/token', async (req, res) => {
   }
 });
 
+app.delete('/api/eval/user', authenticateToken, async (req, res) => {
+  if (req.user.isEval !== true) {
+    return res.status(403).json({ error: 'Only evaluation users can be cleaned up here' });
+  }
+
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM cart_items WHERE user_id = $1', [req.user.userId]);
+    await client.query('DELETE FROM orders WHERE user_id = $1', [req.user.userId]);
+    await client.query('DELETE FROM users WHERE id = $1', [req.user.userId]);
+    await client.query('COMMIT');
+    res.status(204).end();
+  } catch (error) {
+    await client.query('ROLLBACK').catch(rollbackError => {
+      console.error('Eval cleanup rollback error:', rollbackError);
+    });
+    console.error('Eval user cleanup error:', error);
+    res.status(500).json({ error: 'Failed to clean up evaluation user' });
+  } finally {
+    client.release();
+  }
+});
+
 // Signup
 app.post('/api/auth/signup', async (req, res) => {
   try {
-    const { email, password, diet, allergens, city, budget } = req.body;
-    // In production, hash password! For this eval, we skip hashing for simplicity.
+    const { email, password, diet, allergens, city, budget, address, lat, lng } = req.body || {};
+    if (typeof email !== 'string' || !email.trim() ||
+        typeof password !== 'string' || password.length < 8 ||
+        typeof city !== 'string' || !city.trim() ||
+        typeof address !== 'string' || !address.trim() ||
+        !['veg', 'jain', 'eggetarian', 'nonveg'].includes(diet) ||
+        (allergens !== undefined && (!Array.isArray(allergens) || allergens.some(a => typeof a !== 'string'))) ||
+        (budget !== undefined && (!Number.isInteger(budget) || budget < 1)) ||
+        (lat !== undefined && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+        (lng !== undefined && (!Number.isFinite(lng) || lng < -180 || lng > 180)) ||
+        ((lat === undefined) !== (lng === undefined))) {
+      return res.status(400).json({ error: 'Invalid signup profile or password' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const cityName = city.trim();
+    const coordinates = getUserCoordinates({ city: cityName, lat, lng }) || { lat: null, lng: null };
+    const passwordHash = await hashPassword(password);
     const result = await db.query(
-      'INSERT INTO users (email, diet_type, allergens, default_budget, city) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [email, diet, allergens || [], budget || 500, city]
+      `INSERT INTO users
+       (email, password_hash, diet_type, allergens, default_budget, city, address, lat, lng)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [
+        normalizedEmail,
+        passwordHash,
+        diet,
+        (allergens || []).map(normalizeAllergen),
+        budget || 500,
+        cityName,
+        address.trim(),
+        coordinates.lat,
+        coordinates.lng,
+      ]
     );
-    const token = jwt.sign({ userId: result.rows[0].id, diet, allergens: allergens || [], budget: budget || 500, city }, JWT_SECRET, { expiresIn: '7d' });
+    const token = jwt.sign({
+      userId: result.rows[0].id,
+      diet,
+      allergens: (allergens || []).map(normalizeAllergen),
+      budget: budget || 500,
+      city: cityName,
+      address: address.trim(),
+      ...coordinates,
+    }, JWT_SECRET, { expiresIn: '7d' });
     res.json({ token, userId: result.rows[0].id });
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Email already exists' });
@@ -112,25 +245,70 @@ app.post('/api/auth/signup', async (req, res) => {
   }
 });
 
-// Login (simplified - no password check for demo)
+// Login
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email } = req.body;
-    const result = await db.query('SELECT * FROM users WHERE email = $1', [email]);
-    if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+    const { email, password } = req.body || {};
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password are required' });
+    }
+
+    const result = await db.query('SELECT * FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+    if (result.rows.length === 0 || !(await verifyPassword(password, result.rows[0].password_hash))) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
 
     const user = result.rows[0];
     const token = jwt.sign({
       userId: user.id,
       diet: user.diet_type,
-      allergens: user.allergens,
+      allergens: (user.allergens || []).map(normalizeAllergen),
       budget: user.default_budget,
-      city: user.city
+      city: user.city,
+      address: user.address,
+      lat: user.lat,
+      lng: user.lng,
     }, JWT_SECRET, { expiresIn: '7d' });
 
-    res.json({ token, user: { id: user.id, email: user.email, diet: user.diet_type, city: user.city } });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        email: user.email,
+        diet: user.diet_type,
+        city: user.city,
+        address: user.address,
+      },
+    });
   } catch (err) {
     res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+app.get('/api/profile', authenticateToken, async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT id, email, diet_type, allergens, default_budget, city, address, lat, lng
+       FROM users WHERE id = $1`,
+      [req.user.userId]
+    );
+    if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+
+    const profile = result.rows[0];
+    res.json({
+      id: profile.id,
+      email: profile.email,
+      diet: profile.diet_type,
+      allergens: (profile.allergens || []).map(normalizeAllergen),
+      budget: profile.default_budget,
+      city: profile.city,
+      address: profile.address,
+      lat: profile.lat,
+      lng: profile.lng,
+    });
+  } catch (err) {
+    console.error('Profile fetch error:', err);
+    res.status(500).json({ error: 'Failed to fetch profile' });
   }
 });
 
@@ -138,62 +316,61 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.get('/api/restaurants/search', authenticateToken, async (req, res) => {
   try {
-    const { cuisine, veg_only, max_price, min_rating, max_eta, lat, lng } = req.query;
+    const { cuisine, veg_only, max_price, min_rating, max_eta } = req.query;
     const user = req.user;
 
-    // Build dynamic query with user profile constraints
     let query = `
       SELECT r.*,
         (SELECT MIN(d.price) FROM dishes d WHERE d.restaurant_id = r.id) as min_dish_price,
-        (SELECT MAX(d.price) FROM dishes d WHERE d.restaurant_id = r.id) as max_dish_price
+        (SELECT MAX(d.price) FROM dishes d WHERE d.restaurant_id = r.id) as max_dish_price,
+        (SELECT MIN(d.prep_minutes) FROM dishes d WHERE d.restaurant_id = r.id) as min_prep_minutes
       FROM restaurants r
-      WHERE r.is_open = true
+      WHERE r.is_open = true AND LOWER(r.city) = LOWER($1)
     `;
-    const params = [];
-    let paramIndex = 1;
+    const params = [user.city];
+    let paramIndex = 2;
 
-    // User profile hard constraints (Guardrails)
-    // Diet filter: We need to ensure restaurants have at least ONE dish matching user diet
-    let dietCondition = '';
+    const dishConditions = [];
     if (user.diet === 'jain') {
-      dietCondition = `EXISTS (SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND d.jain_friendly = true)`;
+      dishConditions.push('d.jain_friendly = true');
     } else if (user.diet === 'veg') {
-      dietCondition = `EXISTS (SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND d.veg_type = 'veg')`;
+      dishConditions.push(`d.veg_type = 'veg'`);
     } else if (user.diet === 'eggetarian') {
-      dietCondition = `EXISTS (SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND d.veg_type IN ('veg', 'egg'))`;
+      dishConditions.push(`d.veg_type IN ('veg', 'egg')`);
     }
-    // nonveg sees everything, no filter needed
-
-    if (dietCondition) {
-      query += ` AND ${dietCondition}`;
+    if (veg_only === 'true') {
+      dishConditions.push(`d.veg_type = 'veg'`);
     }
-
-    // Allergen filter: Restaurant must have at least one dish WITHOUT user's allergens
     if (user.allergens && user.allergens.length > 0) {
       const allergenPlaceholders = user.allergens.map((_, i) => `$${paramIndex++}`).join(',');
       params.push(...user.allergens);
+      dishConditions.push(`NOT (COALESCE(d.allergens, ARRAY[]::text[]) && ARRAY[${allergenPlaceholders}]::text[])`);
+    }
+    if (max_price !== undefined) {
+      const priceLimit = Number(max_price);
+      if (!Number.isFinite(priceLimit) || priceLimit < 0) {
+        return res.status(400).json({ error: 'max_price must be a non-negative number' });
+      }
+      dishConditions.push(`d.price <= $${paramIndex++}`);
+      params.push(priceLimit);
+    }
+    if (dishConditions.length > 0) {
       query += ` AND EXISTS (
-        SELECT 1 FROM dishes d
-        WHERE d.restaurant_id = r.id
-        AND NOT (d.allergens && ARRAY[${allergenPlaceholders}]::text[])
+        SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND ${dishConditions.join(' AND ')}
       )`;
     }
 
-    // Query params
     if (cuisine) {
       query += ` AND r.cuisine ILIKE $${paramIndex++}`;
       params.push(`%${cuisine}%`);
     }
-    if (veg_only === 'true') {
-      query += ` AND EXISTS (SELECT 1 FROM dishes d WHERE d.restaurant_id = r.id AND d.veg_type = 'veg')`;
-    }
-    if (max_price) {
-      query += ` AND (SELECT MIN(d.price) FROM dishes d WHERE d.restaurant_id = r.id) <= $${paramIndex++}`;
-      params.push(parseInt(max_price));
-    }
-    if (min_rating) {
+    if (min_rating !== undefined) {
+      const ratingLimit = Number(min_rating);
+      if (!Number.isFinite(ratingLimit) || ratingLimit < 0 || ratingLimit > 5) {
+        return res.status(400).json({ error: 'min_rating must be between 0 and 5' });
+      }
       query += ` AND r.rating >= $${paramIndex++}`;
-      params.push(parseFloat(min_rating));
+      params.push(ratingLimit);
     }
 
     query += ` ORDER BY r.rating DESC LIMIT 50`;
@@ -201,27 +378,27 @@ app.get('/api/restaurants/search', authenticateToken, async (req, res) => {
     const result = await db.query(query, params);
     let restaurants = result.rows;
 
-    // ETA Filter (requires user location)
-    if (max_eta && lat && lng) {
-      const userLat = parseFloat(lat);
-      const userLng = parseFloat(lng);
-      restaurants = restaurants.filter(r => {
-        if (!r.lat || !r.lng) return false;
-        // We need min prep time for ETA estimation
-        // For simplicity, using average prep time of restaurant's dishes
-        return true; // Will filter after fetching prep times below
-      });
-
-      // Fetch min prep time for each restaurant to calculate accurate ETA
-      for (let r of restaurants) {
-        const prepResult = await db.query(
-          'SELECT MIN(prep_minutes) as min_prep FROM dishes WHERE restaurant_id = $1',
-          [r.id]
-        );
-        const minPrep = prepResult.rows[0].min_prep || 30;
-        r.eta = calculateEta(minPrep, r.lat, r.lng, userLat, userLng);
+    if (max_eta !== undefined) {
+      const etaLimit = Number(max_eta);
+      if (!Number.isFinite(etaLimit) || etaLimit < 0) {
+        return res.status(400).json({ error: 'max_eta must be a non-negative number' });
       }
-      restaurants = restaurants.filter(r => r.eta <= parseInt(max_eta));
+      const userCoordinates = getUserCoordinates(user);
+      if (!userCoordinates) {
+        return res.status(400).json({ error: 'A delivery location is required to filter by ETA' });
+      }
+
+      restaurants = restaurants.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng));
+      for (const restaurant of restaurants) {
+        restaurant.eta = calculateEta(
+          restaurant.min_prep_minutes || 30,
+          restaurant.lat,
+          restaurant.lng,
+          userCoordinates.lat,
+          userCoordinates.lng
+        );
+      }
+      restaurants = restaurants.filter(r => r.eta <= etaLimit);
       restaurants.sort((a, b) => a.eta - b.eta);
     }
 
@@ -251,7 +428,10 @@ app.get('/api/restaurants/:id/menu', authenticateToken, async (req, res) => {
     const { id } = req.params;
 
     // Check restaurant exists and is open
-    const restResult = await db.query('SELECT * FROM restaurants WHERE id = $1', [id]);
+    const restResult = await db.query(
+      'SELECT * FROM restaurants WHERE id = $1 AND LOWER(city) = LOWER($2)',
+      [id, user.city]
+    );
     if (restResult.rows.length === 0) return res.status(404).json({ error: 'Restaurant not found' });
     const restaurant = restResult.rows[0];
     if (!restaurant.is_open) return res.status(400).json({ error: 'Restaurant is currently closed' });
@@ -320,49 +500,34 @@ app.get('/api/cart', authenticateToken, async (req, res) => {
 // Add to cart
 app.post('/api/cart/add', authenticateToken, async (req, res) => {
   try {
-    const { dish_id, quantity } = req.body;
+    const { dish_id, quantity } = req.body || {};
     const userId = req.user.userId;
 
-    if (!dish_id || !quantity) {
-      return res.status(400).json({ error: 'dish_id and quantity required' });
+    if (typeof dish_id !== 'string' || !dish_id ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return res.status(400).json({ error: 'dish_id and quantity (1-99) are required' });
     }
 
     // Verify dish exists and get details
     const dishResult = await db.query(
-      'SELECT d.*, r.is_open FROM dishes d JOIN restaurants r ON d.restaurant_id = r.id WHERE d.id = $1',
+      `SELECT d.*, r.is_open, r.city
+       FROM dishes d JOIN restaurants r ON d.restaurant_id = r.id
+       WHERE d.id = $1`,
       [dish_id]
     );
     if (dishResult.rows.length === 0) return res.status(404).json({ error: 'Dish not found' });
 
     const dish = dishResult.rows[0];
     if (!dish.is_open) return res.status(400).json({ error: 'Restaurant is closed' });
+    if (String(dish.city || '').toLowerCase() !== String(req.user.city || '').toLowerCase()) {
+      return res.status(400).json({ error: 'Restaurant is outside your delivery city' });
+    }
 
     // GUARDRAILS: Validate against user profile BEFORE adding
     const user = req.user;
 
-    // Diet check
-    if (user.diet === 'jain' && !dish.jain_friendly) {
-      return res.status(400).json({ error: 'Dish is not Jain-friendly' });
-    }
-    if (user.diet === 'veg' && dish.veg_type !== 'veg') {
-      return res.status(400).json({ error: 'Dish is not vegetarian' });
-    }
-    if (user.diet === 'eggetarian' && !['veg', 'egg'].includes(dish.veg_type)) {
-      return res.status(400).json({ error: 'Dish contains non-vegetarian ingredients' });
-    }
-
-    // Allergen check
-    if (user.allergens && user.allergens.length > 0) {
-      const hasAllergen = user.allergens.some(a => dish.allergens.includes(a));
-      if (hasAllergen) {
-        return res.status(400).json({ error: 'Dish contains your allergens' });
-      }
-    }
-
-    // Budget check (warn if single item > 2000, but allow; hard block if cart total > 2000 later)
-    if (dish.price > 2000) {
-      return res.status(400).json({ error: 'Dish exceeds ₹2000 safety limit', requires_confirmation: true });
-    }
+    const restrictionError = dishRestrictionError(dish, user);
+    if (restrictionError) return res.status(400).json({ error: restrictionError });
 
     // Check if cart already has items from different restaurant
     const cartResult = await db.query(
@@ -375,11 +540,16 @@ app.post('/api/cart/add', authenticateToken, async (req, res) => {
     }
 
     // Upsert cart item
-    await db.query(
+    const cartUpdate = await db.query(
       `INSERT INTO cart_items (user_id, dish_id, quantity) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id, dish_id) DO UPDATE SET quantity = cart_items.quantity + $3`,
+       ON CONFLICT (user_id, dish_id) DO UPDATE SET quantity = cart_items.quantity + $3
+       WHERE cart_items.quantity + $3 <= 99
+       RETURNING quantity`,
       [userId, dish_id, quantity]
     );
+    if (cartUpdate.rows.length === 0) {
+      return res.status(400).json({ error: 'Cart item quantity cannot exceed 99' });
+    }
 
     res.json({ success: true, message: 'Added to cart' });
   } catch (err) {
@@ -391,10 +561,13 @@ app.post('/api/cart/add', authenticateToken, async (req, res) => {
 // Update cart item quantity
 app.patch('/api/cart/item/:dishId', authenticateToken, async (req, res) => {
   try {
-    const { quantity } = req.body;
+    const { quantity } = req.body || {};
     const { dishId } = req.params;
 
-    if (quantity <= 0) {
+    if (!Number.isInteger(quantity) || quantity < 0 || quantity > 99) {
+      return res.status(400).json({ error: 'quantity must be an integer between 0 and 99' });
+    }
+    if (quantity === 0) {
       await db.query('DELETE FROM cart_items WHERE user_id = $1 AND dish_id = $2', [req.user.userId, dishId]);
       return res.json({ success: true, message: 'Item removed' });
     }
@@ -428,7 +601,8 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
     const user = req.user;
 
     const cartResult = await db.query(
-      `SELECT c.*, d.price, d.name, d.restaurant_id, r.name as restaurant_name, r.lat, r.lng
+      `SELECT c.*, d.price, d.name, d.prep_minutes, d.restaurant_id, d.veg_type, d.jain_friendly, d.allergens,
+              r.name as restaurant_name, r.lat, r.lng, r.is_open
        FROM cart_items c
        JOIN dishes d ON c.dish_id = d.id
        JOIN restaurants r ON d.restaurant_id = r.id
@@ -441,6 +615,14 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
     }
 
     const items = cartResult.rows;
+    if (items.some(item => !item.is_open)) {
+      return res.status(400).json({ error: 'Restaurant is currently closed' });
+    }
+    if (items.some(item => item.restaurant_id !== items[0].restaurant_id)) {
+      return res.status(400).json({ error: 'Cart cannot contain items from multiple restaurants' });
+    }
+    const restrictionError = items.map(item => dishRestrictionError(item, user)).find(Boolean);
+    if (restrictionError) return res.status(400).json({ error: restrictionError });
     const restaurantId = items[0].restaurant_id;
     const restaurant = {
       id: items[0].restaurant_id,
@@ -452,24 +634,31 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
     const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
     const deliveryFee = 30; // Fixed for simplicity
     const total = subtotal + deliveryFee;
-
-    // Budget guardrail: Ask confirmation above 2000
-    if (total > 2000) {
+    const maxTotal = req.body.max_total;
+    if (maxTotal !== undefined && (!Number.isFinite(maxTotal) || maxTotal < 1)) {
+      return res.status(400).json({ error: 'max_total must be a positive number' });
+    }
+    if (maxTotal !== undefined && total > maxTotal) {
       return res.status(400).json({
-        error: 'Order total exceeds ₹2000',
+        error: 'Order total exceeds the requested maximum',
         total,
-        requires_confirmation: true,
-        message: 'Order total is above ₹2000. Please confirm you want to proceed.'
+        max_total: maxTotal,
+        budget_exceeded: true,
       });
     }
 
-    // Calculate ETA
-    const prepResult = await db.query(
-      'SELECT MAX(prep_minutes) as max_prep FROM dishes WHERE restaurant_id = $1',
-      [restaurantId]
+    const userCoordinates = getUserCoordinates(user);
+    if (!userCoordinates || !Number.isFinite(restaurant.lat) || !Number.isFinite(restaurant.lng)) {
+      return res.status(400).json({ error: 'Unable to calculate delivery ETA for this order' });
+    }
+    const prepMinutes = Math.max(...items.map(item => Number(item.prep_minutes) || 30));
+    const eta = calculateEta(
+      prepMinutes,
+      restaurant.lat,
+      restaurant.lng,
+      userCoordinates.lat,
+      userCoordinates.lng
     );
-    const maxPrep = prepResult.rows[0].max_prep || 30;
-    const eta = calculateEta(maxPrep, restaurant.lat, restaurant.lng, 12.9716, 77.5946); // Default Bangalore coords
 
     const confirmationId = uuidv4();
 
@@ -486,6 +675,7 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
       subtotal,
       delivery_fee: deliveryFee,
       total,
+      requires_confirmation: total > 2000,
       eta_minutes: eta,
       restaurant: restaurant.name,
       expires_in: '10 minutes'
@@ -498,45 +688,57 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
 
 // Place order (requires confirmation_id from preview)
 app.post('/api/orders/place', authenticateToken, async (req, res) => {
+  const client = await db.connect();
   try {
-    const { confirmation_id } = req.body;
+    const { confirmation_id } = req.body || {};
     const userId = req.user.userId;
 
     if (!confirmation_id) {
       return res.status(400).json({ error: 'confirmation_id required' });
     }
 
-    // Find preview order
-    const previewResult = await db.query(
-      `SELECT * FROM orders WHERE user_id = $1 AND confirmation_id = $2 AND status = 'PREVIEW'`,
+    await client.query('BEGIN');
+    const previewResult = await client.query(
+      `SELECT * FROM orders
+       WHERE user_id = $1 AND confirmation_id = $2 AND status = 'PREVIEW'
+       FOR UPDATE`,
       [userId, confirmation_id]
     );
 
     if (previewResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Invalid or expired confirmation ID' });
     }
 
     const preview = previewResult.rows[0];
 
-    // Check expiry (10 minutes)
     const createdAt = new Date(preview.created_at);
     const now = new Date();
-    if ((now - createdAt) / 1000 / 60 > 10) {
-      await db.query('DELETE FROM orders WHERE id = $1', [preview.id]);
+    if ((now - createdAt) / 1000 / 60 >= 10) {
+      await client.query('DELETE FROM orders WHERE id = $1', [preview.id]);
+      await client.query('COMMIT');
       return res.status(400).json({ error: 'Confirmation ID expired' });
     }
 
-    // Create actual order
-    const orderId = uuidv4();
-    await db.query(
-      `UPDATE orders SET id = $1, status = 'PLACED', confirmation_id = NULL WHERE id = $2`,
-      [orderId, preview.id]
+    const restaurantResult = await client.query(
+      'SELECT is_open FROM restaurants WHERE id = $1',
+      [preview.restaurant_id]
+    );
+    if (restaurantResult.rows.length === 0 || !restaurantResult.rows[0].is_open) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Restaurant is currently closed' });
+    }
+
+    const orderId = preview.id;
+    await client.query(
+      `UPDATE orders SET status = 'PLACED', confirmation_id = NULL
+       WHERE id = $1 AND status = 'PREVIEW'`,
+      [orderId]
     );
 
-    // Clear cart
-    await db.query('DELETE FROM cart_items WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM cart_items WHERE user_id = $1', [userId]);
+    await client.query('COMMIT');
 
-    // Start simulator for this order
     simulateOrderLifecycle(orderId);
 
     res.json({
@@ -546,8 +748,13 @@ app.post('/api/orders/place', authenticateToken, async (req, res) => {
       total: preview.total_amount
     });
   } catch (err) {
+    await client.query('ROLLBACK').catch(rollbackError => {
+      console.error('Place order rollback error:', rollbackError);
+    });
     console.error('Place order error:', err);
     res.status(500).json({ error: 'Failed to place order' });
+  } finally {
+    client.release();
   }
 });
 
@@ -645,13 +852,21 @@ function simulateOrderLifecycle(orderId) {
 
 // ==================== HEALTH ====================
 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+app.get('/health', async (req, res) => {
+  try {
+    await db.query('SELECT 1');
+    res.json({ status: 'ok', database: 'connected', timestamp: new Date().toISOString() });
+  } catch (err) {
+    console.error('Health check database error:', err);
+    res.status(503).json({ status: 'unavailable', database: 'disconnected' });
+  }
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`Twiggy Commerce API running on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Twiggy Commerce API running on http://localhost:${PORT}`);
+  });
+}
 
 module.exports = app;
+module.exports.db = db;

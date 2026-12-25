@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#174f3b">
+  <title>Genie · Twiggy</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/config.js"></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Twiggy Genie home">
+      <span class="brand-mark">T</span>
+      <span>Twiggy <small>GENIE</small></span>
+    </a>
+    <div id="accountBar" class="account-bar" hidden>
+      <span id="profileSummary"></span>
+      <button id="logoutButton" class="button button-quiet" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="authPanel" class="auth-layout">
+      <div class="intro">
+        <p class="eyebrow">YOUR FOOD, YOUR WAY</p>
+        <h1>What sounds good?</h1>
+        <p>Tell Genie what you’re craving. It checks your diet and allergies, previews the cart, and waits for your confirmation before ordering.</p>
+        <div class="promise"><span aria-hidden="true">✓</span> Your food restrictions are enforced by Twiggy’s API.</div>
+      </div>
+
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist" aria-label="Account">
+          <button id="loginTab" class="auth-tab selected" type="button" role="tab" aria-selected="true">Sign in</button>
+          <button id="signupTab" class="auth-tab" type="button" role="tab" aria-selected="false">Create account</button>
+        </div>
+        <form id="loginForm" class="auth-form">
+          <label>Email<input name="email" type="email" autocomplete="email" required></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+          <button class="button button-primary" type="submit">Sign in</button>
+        </form>
+        <form id="signupForm" class="auth-form" hidden>
+          <div class="form-grid">
+            <label>Email<input name="email" type="email" autocomplete="email" required></label>
+            <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+            <label>Diet
+              <select name="diet" required>
+                <option value="veg">Vegetarian</option>
+                <option value="nonveg">Non-vegetarian</option>
+                <option value="jain">Jain</option>
+                <option value="eggetarian">Eggetarian</option>
+              </select>
+            </label>
+            <label>City
+              <select name="city" required>
+                <option>Bengaluru</option><option>Mumbai</option><option>Delhi</option>
+                <option>Hyderabad</option><option>Chennai</option><option>Pune</option>
+              </select>
+            </label>
+          </div>
+          <label>Delivery address<input name="address" autocomplete="street-address" placeholder="Street, area, city" required></label>
+          <label>Allergens <span class="label-hint">comma-separated</span><input name="allergens" placeholder="peanut, dairy"></label>
+          <label>Default budget (₹)<input name="budget" type="number" min="1" value="500" required></label>
+          <div class="form-grid">
+            <label>Latitude <span class="label-hint">optional</span><input name="lat" type="number" min="-90" max="90" step="any"></label>
+            <label>Longitude <span class="label-hint">optional</span><input name="lng" type="number" min="-180" max="180" step="any"></label>
+          </div>
+          <button class="button button-primary" type="submit">Create account</button>
+        </form>
+        <p id="authError" class="error-message" role="alert" hidden></p>
+        <p class="fine-print">Your bearer token stays in this browser session and is sent only to Twiggy services.</p>
+      </div>
+    </section>
+
+    <section id="chatApp" class="app-layout" hidden>
+      <section class="chat-panel" aria-label="Genie chat">
+        <div class="panel-heading">
+          <div><p class="eyebrow">GENIE</p><h1>Let’s find your next meal</h1></div>
+          <button id="newChatButton" class="button button-quiet" type="button">New chat</button>
+        </div>
+        <div id="messages" class="messages" aria-live="polite">
+          <div class="message genie-message">
+            <div class="message-label">GENIE</div>
+            <div class="message-body">Try: “Something spicy under ₹300, here in 30 minutes, no peanuts. I’m vegetarian.”</div>
+          </div>
+        </div>
+        <form id="chatForm" class="chat-form">
+          <label class="sr-only" for="messageInput">Message Genie</label>
+          <textarea id="messageInput" rows="2" maxlength="4000" placeholder="Describe what you’re craving…" required></textarea>
+          <button id="sendButton" class="button button-primary" type="submit">Send</button>
+        </form>
+        <p id="chatStatus" class="chat-status" role="status"></p>
+      </section>
+
+      <aside class="side-panel">
+        <section class="side-card">
+          <div class="side-heading"><h2>Your cart</h2><span id="cartCount" class="count-badge">0</span></div>
+          <div id="cartItems" class="cart-items"><p class="muted">Your cart is empty.</p></div>
+          <div id="cartTotal" class="cart-total" hidden><span>Current total</span><strong></strong></div>
+          <div id="previewInfo" class="preview-info" hidden></div>
+        </section>
+        <section class="side-card trace-card">
+          <div class="side-heading"><h2>Tool activity</h2><span class="live-dot">LIVE</span></div>
+          <div id="toolTrace" class="tool-trace"><p class="muted">Genie’s MCP tool calls will appear here.</p></div>
+        </section>
+        <p class="safety-note"><span aria-hidden="true">●</span> Genie always shows a preview. Nothing is ordered until you explicitly say yes.</p>
+      </aside>
+    </section>
+  </main>
+</body>
+</html>
