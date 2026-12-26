@@ -71,3 +71,14 @@ CREATE TABLE IF NOT EXISTS orders (
     items JSONB,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS genie_sessions (
+    session_id UUID PRIMARY KEY,
+    token_fingerprint VARCHAR(64) NOT NULL,
+    session_data JSONB NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS genie_sessions_expires_at_idx
+    ON genie_sessions (expires_at);

@@ -61,9 +61,9 @@ npm run start:genie
 - MCP Streamable HTTP endpoint: `http://127.0.0.1:3001/mcp`
 - Genie web app: `http://localhost:3002`
 
-`npm run start:genie` serves both the browser app and the SSE chat endpoint. The MCP server and Genie use `API_URL` for the commerce API; Genie uses `MCP_URL` for the MCP endpoint. For deployment, set the MCP server's `HOST=0.0.0.0` and configure `MCP_ALLOWED_HOSTS` to the accepted host names.
+`npm run start:genie` serves both the browser app and the SSE chat endpoint. In the local split-service setup, the MCP server and Genie use `API_URL` for the commerce API, and Genie uses `MCP_URL` for MCP. The Vercel deployment uses the unified `index.js` entrypoint and derives both URLs from the deployment host.
 
-Open Genie at its HTTP URL after starting all three services; do not double-click `agent\public\index.html` for a full ordering session. The page's relative stylesheet and script paths also work when the HTML is opened directly, but authentication and chat still need the running API and Genie services.
+Open Genie at its HTTP URL after starting all three services; do not double-click `public\index.html` for a full ordering session. The page's relative stylesheet and script paths also work when the HTML is opened directly, but authentication and chat still need the running API and Genie services.
 
 If ports 3000 or 3001 are already occupied, use separate PowerShell terminals with alternate ports:
 
@@ -85,6 +85,25 @@ npm run start:genie
 ```
 
 Then open `http://localhost:3012`. These environment overrides take precedence over values in `api\.env`.
+
+## Deploying on Vercel
+
+The repository includes a single Express entrypoint (`index.js`) for Genie, the commerce API, and `/mcp`; browser assets live in the root `public\` directory. Genie chat sessions are stored in PostgreSQL, MCP uses stateless Streamable HTTP, and order status advances from database timestamps when an order is tracked. This avoids relying on Vercel function memory or timers.
+
+1. Create a hosted PostgreSQL database (for example, Neon) and copy its pooled, TLS-enabled connection string. Extract the provided dataset locally as described above.
+2. In your ignored local `api\.env`, temporarily set `DATABASE_URL` to that hosted connection string and `DATASET_DIR` to the extracted dataset directory. Run `npm run db:init` and `npm run db:seed` from the repository root to create the schema (including `genie_sessions`) and load the catalogue. Keep the connection string private.
+3. Import the public GitHub repository into Vercel. Use the repository root, let Vercel detect the Express app, and deploy without a custom build or output directory.
+4. Add these Vercel Production environment variables, then redeploy:
+   - `DATABASE_URL`: the same hosted PostgreSQL connection string.
+   - `JWT_SECRET`: a new, long random secret (do not reuse a development value).
+   - `OPENAI_API_KEY`: a funded provider key to enable model-backed chat.
+   - Optionally, `OPENAI_MODEL`, `OPENAI_INPUT_COST_PER_1M_USD`, and `OPENAI_OUTPUT_COST_PER_1M_USD` for your provider/model.
+
+The app derives its API and MCP URLs from the current Vercel deployment URL; do not set the local `API_URL` or `MCP_URL` values in Vercel. Verify the deployed `/health` response reports `"database":"connected"`, open the site and sign in, then create a test token by posting the documented profile JSON to `/api/eval/token`. Connect an MCP client to `https://<your-deployment>/mcp` with `Authorization: Bearer <token>`. Run a real Genie chat after confirming the provider key has available credit: `llmConfigured: true` only indicates that a key is configured, not that the provider will accept requests.
+
+For a custom Vercel domain, set `MCP_ALLOWED_HOSTS` to the comma-separated custom hostnames accepted by the MCP endpoint.
+
+Order tracking streams reconnect before the configured Vercel function duration limit. Confirm your Vercel plan's function-duration and usage limits, and keep the deployment active through the submission's required end date.
 
 ## Accounts and test token
 
@@ -138,10 +157,10 @@ This README describes how to reproduce the evaluation and does not publish a run
 
 ## Current limitations
 
-- Genie conversation and MCP session state is in process memory with a 30-minute idle timeout; run a single agent instance or add shared storage before horizontal scaling.
+- Genie conversation state is stored in PostgreSQL and expires after 30 minutes of inactivity. Expired rows are removed when new chat sessions are created.
 - When signup has no explicit coordinates, delivery ETA uses city-center coordinates; address geocoding is not included.
-- The order simulator advances orders after placement in a local process; it is a demo lifecycle, not a durable production job queue.
+- The order lifecycle advances when orders are tracked or listed, based on time since placement; it does not use a background job queue.
 - Preference suggestions are derived from recent order snapshots and are not a separately learned or editable preference profile.
-- This checkout is not configured with a production deployment. Configure hosted PostgreSQL, secrets, HTTPS, and service URLs before exposing it publicly.
+- This checkout still needs a hosted database, Vercel environment variables, and a funded model-provider key before it is a working public deployment.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for data flow, safety boundaries, and implementation details.

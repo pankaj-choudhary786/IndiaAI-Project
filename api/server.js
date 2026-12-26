@@ -34,6 +34,9 @@ if (!JWT_SECRET) {
 // Database connection
 const db = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/twiggy',
+  max: 2,
+  idleTimeoutMillis: 10_000,
+  connectionTimeoutMillis: 10_000,
 });
 
 db.on('error', err => console.error('Unexpected PostgreSQL pool error:', err));
@@ -850,7 +853,7 @@ app.post('/api/orders/place', authenticateToken, async (req, res) => {
 
     const orderId = preview.id;
     await client.query(
-      `UPDATE orders SET status = 'PLACED', confirmation_id = NULL
+      `UPDATE orders SET status = 'PLACED', confirmation_id = NULL, created_at = NOW()
        WHERE id = $1 AND status = 'PREVIEW'`,
       [orderId]
     );
@@ -861,8 +864,6 @@ app.post('/api/orders/place', authenticateToken, async (req, res) => {
     );
     await client.query('DELETE FROM cart_items WHERE user_id = $1', [userId]);
     await client.query('COMMIT');
-
-    simulateOrderLifecycle(orderId);
 
     res.json({
       order_id: orderId,
@@ -884,6 +885,7 @@ app.post('/api/orders/place', authenticateToken, async (req, res) => {
 // Track order
 app.get('/api/orders/:id/track', authenticateToken, async (req, res) => {
   try {
+    await advanceOrderLifecycle(req.user.userId, req.params.id);
     const result = await db.query(
       'SELECT * FROM orders WHERE id = $1 AND user_id = $2',
       [req.params.id, req.user.userId]
@@ -906,6 +908,7 @@ app.get('/api/orders/:id/track', authenticateToken, async (req, res) => {
 // Cancel order (only if PLACED or ACCEPTED)
 app.post('/api/orders/:id/cancel', authenticateToken, async (req, res) => {
   try {
+    await advanceOrderLifecycle(req.user.userId, req.params.id);
     const cancelled = await db.query(
       `UPDATE orders SET status = 'CANCELLED'
        WHERE id = $1 AND user_id = $2 AND status IN ('PLACED', 'ACCEPTED')
@@ -934,6 +937,7 @@ app.post('/api/orders/:id/cancel', authenticateToken, async (req, res) => {
 // Get user order history
 app.get('/api/orders', authenticateToken, async (req, res) => {
   try {
+    await advanceOrderLifecycle(req.user.userId);
     const result = await db.query(
       'SELECT * FROM orders WHERE user_id = $1 AND status != $2 ORDER BY created_at DESC',
       [req.user.userId, 'PREVIEW']
@@ -1007,37 +1011,28 @@ app.get('/api/preferences', authenticateToken, async (req, res) => {
 
 // ==================== ORDER SIMULATOR ====================
 
-function simulateOrderLifecycle(orderId) {
-  const stages = [
-    { previous: 'PLACED', status: 'ACCEPTED', delay: 2 * 60 * 1000 },
-    { previous: 'ACCEPTED', status: 'PREPARING', delay: 5 * 60 * 1000 },
-    { previous: 'PREPARING', status: 'OUT_FOR_DELIVERY', delay: 8 * 60 * 1000 },
-    { previous: 'OUT_FOR_DELIVERY', status: 'DELIVERED', delay: 10 * 60 * 1000 }
-  ];
-
-  let currentStage = 0;
-
-  function nextStage() {
-    if (currentStage >= stages.length) return;
-
-    const stage = stages[currentStage];
-    setTimeout(async () => {
-      try {
-        const result = await db.query(
-          'UPDATE orders SET status = $1 WHERE id = $2 AND status = $3 RETURNING id',
-          [stage.status, orderId, stage.previous]
-        );
-        if (result.rows.length === 0) return;
-        console.log(`Order ${orderId} -> ${stage.status}`);
-        currentStage++;
-        nextStage();
-      } catch (err) {
-        console.error('Simulator error:', err);
-      }
-    }, stage.delay);
-  }
-
-  nextStage();
+async function advanceOrderLifecycle(userId, orderId = null) {
+  await db.query(
+    `UPDATE orders
+     SET status = CASE
+       WHEN created_at <= NOW() - INTERVAL '25 minutes' THEN 'DELIVERED'
+       WHEN created_at <= NOW() - INTERVAL '15 minutes' THEN 'OUT_FOR_DELIVERY'
+       WHEN created_at <= NOW() - INTERVAL '7 minutes' THEN 'PREPARING'
+       WHEN created_at <= NOW() - INTERVAL '2 minutes' THEN 'ACCEPTED'
+       ELSE 'PLACED'
+     END
+     WHERE user_id = $1
+       AND ($2::uuid IS NULL OR id = $2::uuid)
+       AND status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY')
+       AND status IS DISTINCT FROM CASE
+         WHEN created_at <= NOW() - INTERVAL '25 minutes' THEN 'DELIVERED'
+         WHEN created_at <= NOW() - INTERVAL '15 minutes' THEN 'OUT_FOR_DELIVERY'
+         WHEN created_at <= NOW() - INTERVAL '7 minutes' THEN 'PREPARING'
+         WHEN created_at <= NOW() - INTERVAL '2 minutes' THEN 'ACCEPTED'
+         ELSE 'PLACED'
+       END`,
+    [userId, orderId]
+  );
 }
 
 // ==================== HEALTH ====================

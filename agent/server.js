@@ -3,13 +3,19 @@ const OpenAI = require('openai');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const axios = require('axios');
+const { Pool } = require('pg');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { needsClarification } = require('./genie');
 require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
-const API_URL = process.env.API_URL || 'http://localhost:3000/api';
-const MCP_URL = process.env.MCP_URL || 'http://127.0.0.1:3001/mcp';
+const deploymentOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+const API_URL = process.env.API_URL || (deploymentOrigin
+  ? `${deploymentOrigin}/api`
+  : 'http://localhost:3000/api');
+const MCP_URL = process.env.MCP_URL || (deploymentOrigin
+  ? `${deploymentOrigin}/mcp`
+  : 'http://127.0.0.1:3001/mcp');
 const PORT = process.env.GENIE_PORT || 3002;
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
@@ -17,8 +23,14 @@ const openai = OPENAI_API_KEY ? new OpenAI({ apiKey: OPENAI_API_KEY }) : null;
 const inputCostPerMillion = Number(process.env.OPENAI_INPUT_COST_PER_1M_USD || 0.15);
 const outputCostPerMillion = Number(process.env.OPENAI_OUTPUT_COST_PER_1M_USD || 0.6);
 const app = express();
-const sessions = new Map();
+const sessionStore = new Pool({
+  connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/twiggy',
+  max: 2,
+  idleTimeoutMillis: 10_000,
+  connectionTimeoutMillis: 10_000,
+});
 const sessionTtlMs = 30 * 60 * 1000;
+sessionStore.on('error', error => console.error('Unexpected Genie session pool error:', error.message));
 const requiredTools = [
   'search_restaurants',
   'get_menu',
@@ -117,21 +129,75 @@ async function createMcpClient(token) {
   return { client, tools };
 }
 
-async function closeSession(sessionId) {
-  const session = sessions.get(sessionId);
-  if (!session) return;
-  sessions.delete(sessionId);
-  await session.mcpClient.close().catch(error => {
-    console.error('Failed to close MCP session:', error.message);
+async function closeMcpClient(client) {
+  if (!client) return;
+  await client.close().catch(error => {
+    console.error('Failed to close Genie MCP client:', error.message);
   });
 }
 
-function scheduleSessionExpiry(sessionId, session) {
-  clearTimeout(session.expiryTimer);
-  session.expiryTimer = setTimeout(() => {
-    closeSession(sessionId);
-  }, sessionTtlMs);
-  session.expiryTimer.unref();
+async function loadSession(sessionId, token) {
+  if (typeof sessionId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(sessionId)) {
+    return { status: 'missing' };
+  }
+  const result = await sessionStore.query(
+    `SELECT token_fingerprint, session_data
+     FROM genie_sessions
+     WHERE session_id = $1 AND expires_at > NOW()`,
+    [sessionId]
+  );
+  if (result.rows.length === 0) return { status: 'missing' };
+
+  const row = result.rows[0];
+  if (row.token_fingerprint.trim() !== tokenFingerprint(token)) {
+    return { status: 'forbidden' };
+  }
+
+  const { client, tools } = await createMcpClient(token);
+  try {
+    const touched = await sessionStore.query(
+      `UPDATE genie_sessions
+       SET expires_at = NOW() + ($2 * INTERVAL '1 millisecond'), updated_at = NOW()
+       WHERE session_id = $1
+       RETURNING session_id`,
+      [sessionId, sessionTtlMs]
+    );
+    if (touched.rows.length === 0) {
+      await closeMcpClient(client);
+      return { status: 'missing' };
+    }
+  } catch (error) {
+    await closeMcpClient(client);
+    throw error;
+  }
+
+  return {
+    status: 'ok',
+    session: {
+      ...row.session_data,
+      tokenFingerprint: row.token_fingerprint.trim(),
+      mcpClient: client,
+      mcpTools: tools,
+    },
+    client,
+  };
+}
+
+async function persistSession(sessionId, session) {
+  const { tokenFingerprint: fingerprint, mcpClient, mcpTools, ...sessionData } = session;
+  const result = await sessionStore.query(
+    `INSERT INTO genie_sessions (session_id, token_fingerprint, session_data, expires_at)
+     VALUES ($1, $2, $3, NOW() + ($4 * INTERVAL '1 millisecond'))
+     ON CONFLICT (session_id) DO UPDATE
+       SET session_data = EXCLUDED.session_data,
+           expires_at = EXCLUDED.expires_at,
+           updated_at = NOW()
+       WHERE genie_sessions.token_fingerprint = EXCLUDED.token_fingerprint
+     RETURNING session_id`,
+    [sessionId, fingerprint, JSON.stringify(sessionData), sessionTtlMs]
+  );
+  if (result.rows.length === 0) throw new Error('Genie session ownership changed');
 }
 
 async function callMcpTool(session, name, args) {
@@ -361,7 +427,7 @@ app.get('/config.js', (req, res) => {
   );
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, '..', 'public')));
 
 app.post('/api/session', async (req, res) => {
   const token = bearerToken(req);
@@ -385,49 +451,74 @@ app.post('/api/session', async (req, res) => {
       maxTotal: null,
       turnNumber: 0,
       currentMessage: '',
-      expiryTimer: null,
     };
-    sessions.set(sessionId, session);
-    scheduleSessionExpiry(sessionId, session);
 
     const cartResult = await callMcpTool(session, 'view_cart', {});
     if (cartResult.result.isError) {
-      await closeSession(sessionId);
       return res.status(502).json({ error: cartResult.data.error || 'Could not load cart' });
     }
 
+    await sessionStore.query('DELETE FROM genie_sessions WHERE expires_at <= NOW()');
+    await persistSession(sessionId, session);
     res.json({ session_id: sessionId, profile: profileResponse.data, cart: cartResult.data });
   } catch (error) {
-    if (mcpClient) await mcpClient.close().catch(() => {});
     console.error('Genie session creation failed:', error.message);
-    res.status(502).json({ error: 'Could not connect to Twiggy API or MCP server' });
+    res.status(502).json({ error: 'Could not create a Genie session' });
+  } finally {
+    await closeMcpClient(mcpClient);
   }
 });
 
 app.delete('/api/session/:sessionId', async (req, res) => {
   const token = bearerToken(req);
-  const session = sessions.get(req.params.sessionId);
-  if (!session) return res.status(404).json({ error: 'Genie session not found' });
-  if (!token || session.tokenFingerprint !== tokenFingerprint(token)) {
-    return res.status(403).json({ error: 'Session does not belong to this user' });
+  if (!token) return res.status(401).json({ error: 'Bearer token required' });
+  try {
+    const result = await sessionStore.query(
+      `DELETE FROM genie_sessions
+       WHERE session_id = $1 AND token_fingerprint = $2
+       RETURNING session_id`,
+      [req.params.sessionId, tokenFingerprint(token)]
+    );
+    if (result.rows.length === 0) {
+      const exists = await sessionStore.query(
+        'SELECT 1 FROM genie_sessions WHERE session_id = $1',
+        [req.params.sessionId]
+      );
+      if (exists.rows.length > 0) {
+        return res.status(403).json({ error: 'Session does not belong to this user' });
+      }
+      return res.status(404).json({ error: 'Genie session not found' });
+    }
+    res.status(204).end();
+  } catch (error) {
+    console.error('Genie session deletion failed:', error.message);
+    res.status(503).json({ error: 'Could not delete the Genie session' });
   }
-  await closeSession(req.params.sessionId);
-  res.status(204).end();
 });
 
 app.get('/api/orders/:orderId/stream', async (req, res) => {
   const token = bearerToken(req);
   if (!token) return res.status(401).json({ error: 'Bearer token required' });
 
-  const session = sessions.get(req.query.session_id);
-  if (!session) return res.status(404).json({ error: 'Genie session not found; sign in again' });
-  if (session.tokenFingerprint !== tokenFingerprint(token)) {
+  let loaded;
+  try {
+    loaded = await loadSession(req.query.session_id, token);
+  } catch (error) {
+    console.error('Genie order stream session load failed:', error.message);
+    return res.status(503).json({ error: 'Could not load the Genie session' });
+  }
+  if (loaded.status === 'missing') {
+    return res.status(404).json({ error: 'Genie session not found; sign in again' });
+  }
+  if (loaded.status === 'forbidden') {
     return res.status(403).json({ error: 'Session does not belong to this user' });
   }
 
+  const { session, client } = loaded;
   const initial = await callMcpTool(session, 'track_order', { order_id: req.params.orderId })
     .catch(error => ({ result: { isError: true }, data: { error: error.message } }));
   if (initial.result.isError) {
+    await closeMcpClient(client);
     return res.status(404).json({ error: initial.data.error || 'Order not found' });
   }
 
@@ -441,6 +532,7 @@ app.get('/api/orders/:orderId/stream', async (req, res) => {
   res.flushHeaders();
   sendEvent(res, 'order_status', initial.data);
   if (['DELIVERED', 'CANCELLED'].includes(initial.data.status)) {
+    await closeMcpClient(client);
     return res.end();
   }
 
@@ -451,7 +543,9 @@ app.get('/api/orders/:orderId/stream', async (req, res) => {
     if (closed) return;
     closed = true;
     clearInterval(pollTimer);
+    clearInterval(heartbeatTimer);
     clearTimeout(timeoutTimer);
+    closeMcpClient(client);
   };
   const pollTimer = setInterval(async () => {
     if (polling || closed) return;
@@ -480,15 +574,18 @@ app.get('/api/orders/:orderId/stream', async (req, res) => {
       polling = false;
     }
   }, 3000);
+  const heartbeatTimer = setInterval(() => {
+    if (!closed && !res.writableEnded) res.write(': keepalive\n\n');
+  }, 20_000);
   const timeoutTimer = setTimeout(() => {
     sendEvent(res, 'tracking_timeout', { order_id: req.params.orderId });
     cleanup();
     res.end();
-  }, 26 * 60 * 1000);
+  }, 240_000);
   pollTimer.unref();
+  heartbeatTimer.unref();
   timeoutTimer.unref();
   res.on('close', cleanup);
-  scheduleSessionExpiry(req.query.session_id, session);
 });
 
 app.post('/api/chat', async (req, res) => {
@@ -500,12 +597,21 @@ app.post('/api/chat', async (req, res) => {
     return res.status(400).json({ error: 'message must be between 1 and 4000 characters' });
   }
 
-  const session = sessions.get(sessionId);
-  if (!session) return res.status(404).json({ error: 'Genie session not found; sign in again' });
-  if (session.tokenFingerprint !== tokenFingerprint(token)) {
+  let loaded;
+  try {
+    loaded = await loadSession(sessionId, token);
+  } catch (error) {
+    console.error('Genie chat session load failed:', error.message);
+    return res.status(503).json({ error: 'Could not load the Genie session' });
+  }
+  if (loaded.status === 'missing') {
+    return res.status(404).json({ error: 'Genie session not found; sign in again' });
+  }
+  if (loaded.status === 'forbidden') {
     return res.status(403).json({ error: 'Session does not belong to this user' });
   }
 
+  const { session, client } = loaded;
   try {
     const profileResponse = await axios.get(`${API_URL}/profile`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -513,6 +619,7 @@ app.post('/api/chat', async (req, res) => {
     session.profile = profileResponse.data;
     session.history[0] = { role: 'system', content: systemMessage(session.profile) };
   } catch (error) {
+    await closeMcpClient(client);
     console.error('Genie profile refresh failed:', error.message);
     return res.status(502).json({ error: 'Could not refresh the authenticated profile' });
   }
@@ -523,6 +630,13 @@ app.post('/api/chat', async (req, res) => {
     const clarification = 'What kind of dish or cuisine would you like, and is there a budget or delivery-time limit I should use?';
     session.history.push({ role: 'user', content: trimmedMessage });
     session.history.push({ role: 'assistant', content: clarification });
+    try {
+      await persistSession(sessionId, session);
+    } catch (error) {
+      await closeMcpClient(client);
+      console.error('Genie clarification persistence failed:', error.message);
+      return res.status(503).json({ error: 'Could not save the Genie conversation' });
+    }
     res.status(200);
     res.set({
       'Content-Type': 'text/event-stream',
@@ -537,17 +651,18 @@ app.post('/api/chat', async (req, res) => {
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
       cost_usd: 0,
     });
+    await closeMcpClient(client);
     return res.end();
   }
 
   if (!openai) {
+    await closeMcpClient(client);
     return res.status(503).json({ error: 'Genie chat requires OPENAI_API_KEY in api/.env' });
   }
 
   session.maxTotal = parseMaxTotal(trimmedMessage) || session.maxTotal;
   session.turnNumber += 1;
   session.currentMessage = trimmedMessage;
-  scheduleSessionExpiry(sessionId, session);
 
   res.status(200);
   res.set({
@@ -562,11 +677,18 @@ app.post('/api/chat', async (req, res) => {
   try {
     const turn = await streamAgentTurn(session, trimmedMessage, res);
     const costUsd = usageCost(turn.usage);
+    await persistSession(sessionId, session);
     sendEvent(res, 'done', { usage: turn.usage, cost_usd: costUsd });
   } catch (error) {
     console.error('Genie chat failed:', error.message);
+    try {
+      await persistSession(sessionId, session);
+    } catch (persistError) {
+      console.error('Genie chat persistence failed:', persistError.message);
+    }
     sendEvent(res, 'error', { error: 'Genie could not complete the request. Please retry.' });
   } finally {
+    await closeMcpClient(client);
     res.end();
   }
 

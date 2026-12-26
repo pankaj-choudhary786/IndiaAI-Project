@@ -239,6 +239,7 @@
     if (orderTrackingController) orderTrackingController.abort();
     const controller = new AbortController();
     orderTrackingController = controller;
+    let reconnect = false;
 
     try {
       const response = await fetch(
@@ -278,9 +279,13 @@
           } else if (eventName === 'error') {
             addMessage('genie', data.error || 'Order tracking stopped unexpectedly.');
           } else if (eventName === 'tracking_timeout') {
-            addMessage('genie', 'Live tracking timed out. You can ask me to check the order status.');
+            reconnect = true;
           }
         }
+      }
+      if (reconnect && !controller.signal.aborted) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (!controller.signal.aborted) return trackOrder(orderId);
       }
     } catch (error) {
       if (error.name !== 'AbortError') {

@@ -2,18 +2,25 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/express.js');
 const axios = require('axios');
-const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { z } = require('zod');
 require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
-const API_URL = process.env.API_URL || 'http://localhost:3000/api';
-const HOST = process.env.HOST || '127.0.0.1';
+const deploymentOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+const API_URL = process.env.API_URL || (deploymentOrigin
+  ? `${deploymentOrigin}/api`
+  : 'http://localhost:3000/api');
+const HOST = process.env.VERCEL_URL || process.env.HOST || '127.0.0.1';
 const PORT = process.env.MCP_PORT || 3001;
-const allowedHosts = process.env.MCP_ALLOWED_HOSTS
+const configuredAllowedHosts = process.env.MCP_ALLOWED_HOSTS
   ?.split(',')
   .map(host => host.trim())
   .filter(Boolean);
+const allowedHosts = [
+  ...(configuredAllowedHosts || []),
+  ...(process.env.VERCEL_URL ? [process.env.VERCEL_URL] : []),
+  ...(process.env.VERCEL_PROJECT_PRODUCTION_URL ? [process.env.VERCEL_PROJECT_PRODUCTION_URL] : []),
+];
 
 const restaurantSchema = z.object({
   id: z.string(),
@@ -241,11 +248,9 @@ function createMcpServer() {
   return server;
 }
 
-const sessions = new Map();
-
 const app = createMcpExpressApp({
   host: HOST,
-  ...(allowedHosts ? { allowedHosts } : {}),
+  ...(allowedHosts.length > 0 ? { allowedHosts: [...new Set(allowedHosts)] } : {}),
 });
 
 app.use((req, res, next) => {
@@ -264,42 +269,23 @@ app.use((req, res, next) => {
 });
 
 app.all('/mcp', async (req, res) => {
-  const sessionId = req.headers['mcp-session-id'];
-  let session = sessionId ? sessions.get(sessionId) : undefined;
-
-  if (sessionId && !session) {
-    return res.status(404).json({ error: 'MCP session not found' });
-  }
-
-  if (!session) {
-    if (req.method !== 'POST' || req.body?.method !== 'initialize') {
-      return res.status(400).json({ error: 'A new MCP session must start with initialize' });
-    }
-
-    const server = createMcpServer();
-    session = { server, transport: null };
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: randomUUID,
-      onsessioninitialized: id => sessions.set(id, session),
-      onsessionclosed: id => sessions.delete(id),
-    });
-    session.transport = transport;
-
-    try {
-      await server.connect(transport);
-    } catch (error) {
-      console.error('Failed to initialize MCP session:', error);
-      return res.status(500).json({ error: 'Failed to initialize MCP session' });
-    }
-  }
-
+  const server = createMcpServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   try {
-    await session.transport.handleRequest(req, res, req.body);
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
   } catch (error) {
     console.error('MCP request failed:', error);
     if (!res.headersSent) {
       res.status(500).json({ error: 'MCP request failed' });
     }
+  } finally {
+    await transport.close().catch(error => {
+      console.error('Failed to close MCP transport:', error);
+    });
+    await server.close().catch(error => {
+      console.error('Failed to close MCP server:', error);
+    });
   }
 });
 
