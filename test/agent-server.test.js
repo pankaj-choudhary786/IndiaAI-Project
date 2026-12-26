@@ -19,13 +19,15 @@ test('serves Genie HTML with working stylesheet, script, and runtime config rout
   const page = await fetch(origin);
   const html = await page.text();
   assert.equal(page.status, 200);
+  assert.match(html, /rel="icon" href="\.\/favicon\.svg"/);
   assert.match(html, /href="\.\/styles\.css"/);
   assert.match(html, /src="\.\/app\.js"/);
 
-  const [stylesheet, script, config] = await Promise.all([
+  const [stylesheet, script, config, favicon] = await Promise.all([
     fetch(`${origin}/styles.css`),
     fetch(`${origin}/app.js`),
     fetch(`${origin}/config.js`),
+    fetch(`${origin}/favicon.svg`),
   ]);
   assert.equal(stylesheet.status, 200);
   assert.match(stylesheet.headers.get('content-type'), /text\/css/);
@@ -34,6 +36,8 @@ test('serves Genie HTML with working stylesheet, script, and runtime config rout
   assert.match(await script.text(), /TWIGGY_CONFIG/);
   assert.equal(config.status, 200);
   assert.match(await config.text(), /window\.TWIGGY_CONFIG/);
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type'), /image\/svg\+xml/);
 });
 
 test('order placement requires a separate explicit yes for the current preview', async () => {
