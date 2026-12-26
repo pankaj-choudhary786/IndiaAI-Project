@@ -13,6 +13,7 @@ test('registers every required MCP tool with input and output schemas', () => {
     'add_to_cart',
     'update_cart_item',
     'view_cart',
+    'get_preferences',
     'preview_order',
     'place_order',
     'track_order',
@@ -66,6 +67,6 @@ test('serves the required tools to an authenticated Streamable HTTP client', asy
 
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 9);
+  assert.equal(tools.length, 10);
   assert.ok(tools.every(tool => tool.inputSchema && tool.outputSchema));
 });

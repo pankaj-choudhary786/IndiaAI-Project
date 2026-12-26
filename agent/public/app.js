@@ -21,6 +21,7 @@
   let bearerToken = null;
   let sessionId = null;
   let currentProfile = null;
+  let orderTrackingController = null;
   let tracePlaceholder = true;
 
   async function requestJson(url, options = {}) {
@@ -62,6 +63,10 @@
   }
 
   async function startSession(token) {
+    if (orderTrackingController) {
+      orderTrackingController.abort();
+      orderTrackingController = null;
+    }
     const result = await requestJson('/api/session', {
       method: 'POST',
       headers: {
@@ -213,6 +218,9 @@
       addTraceCall(data);
     } else if (eventName === 'tool_result') {
       addTraceResult(data);
+      if (data.name === 'place_order' && !data.isError && data.result?.action?.order_id) {
+        trackOrder(data.result.action.order_id);
+      }
     } else if (eventName === 'cart') {
       renderCart(data);
     } else if (eventName === 'error') {
@@ -220,6 +228,62 @@
       chatStatus.textContent = 'The request did not complete.';
     } else if (eventName === 'done') {
       chatStatus.textContent = '';
+    }
+  }
+
+  async function trackOrder(orderId) {
+    if (orderTrackingController) orderTrackingController.abort();
+    const controller = new AbortController();
+    orderTrackingController = controller;
+
+    try {
+      const response = await fetch(
+        `/api/orders/${encodeURIComponent(orderId)}/stream?session_id=${encodeURIComponent(sessionId)}`,
+        {
+          headers: { Authorization: `Bearer ${bearerToken}`, Accept: 'text/event-stream' },
+          signal: controller.signal,
+        }
+      );
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.error || `Order tracking failed (${response.status})`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          let eventName = 'message';
+          let dataText = '';
+          for (const line of frame.split(/\r?\n/)) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            if (line.startsWith('data:')) dataText += line.slice(5).trim();
+          }
+          if (!dataText) continue;
+          const data = JSON.parse(dataText);
+          if (eventName === 'order_status') {
+            const status = String(data.status || '').toLowerCase().replace(/_/g, ' ');
+            addMessage('genie', `Order update: ${status}.`);
+          } else if (eventName === 'error') {
+            addMessage('genie', data.error || 'Order tracking stopped unexpectedly.');
+          } else if (eventName === 'tracking_timeout') {
+            addMessage('genie', 'Live tracking timed out. You can ask me to check the order status.');
+          }
+        }
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        addMessage('genie', error.message);
+      }
+    } finally {
+      if (orderTrackingController === controller) orderTrackingController = null;
     }
   }
 
@@ -274,6 +338,10 @@
   }
 
   async function closeCurrentSession() {
+    if (orderTrackingController) {
+      orderTrackingController.abort();
+      orderTrackingController = null;
+    }
     if (sessionId && bearerToken) {
       await fetch(`/api/session/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',

@@ -178,7 +178,18 @@ function scoreIntent(intent, chat) {
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, options);
-  const body = response.status === 204 ? null : await response.json();
+  const responseText = response.status === 204 ? '' : await response.text();
+  let body = null;
+  if (responseText) {
+    try {
+      body = JSON.parse(responseText);
+    } catch {
+      const contentType = response.headers.get('content-type') || 'unknown content type';
+      throw new Error(
+        `${url} returned a non-JSON response (HTTP ${response.status}, ${contentType}); check the configured service URL.`
+      );
+    }
+  }
   if (!response.ok) throw new Error(body?.error || `${url} returned ${response.status}`);
   return body;
 }

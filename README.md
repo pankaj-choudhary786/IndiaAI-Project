@@ -90,11 +90,17 @@ $token = $result.token
 
 Use `Authorization: Bearer <token>` for MCP requests. In MCP Inspector, connect to the MCP URL above and supply that Bearer header. The test token expires after 24 hours. Evaluation users can be removed with `DELETE /api/eval/user` using their token.
 
+Read a profile with `GET /api/profile`. Update diet, allergens, budget, city, address, and optional coordinates with `PATCH /api/profile`; the response includes the updated profile and a refreshed token. Existing signed-in tokens use the latest database profile on each authenticated request. A profile change invalidates pending order previews.
+
 ## MCP tools
 
-The server exposes typed tools for `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `view_cart`, `preview_order`, `place_order`, `track_order`, and `cancel_order`. Every tool request forwards the caller's bearer token to the API, which scopes cart and order data to that user.
+The server exposes typed tools for `search_restaurants`, `get_menu`, `add_to_cart`, `update_cart_item`, `view_cart`, `get_preferences`, `preview_order`, `place_order`, `track_order`, and `cancel_order`. Every tool request forwards the caller's bearer token to the API, which scopes cart and order data to that user. `get_preferences` returns frequently ordered dishes and recent orders from only that user's order history.
 
 `place_order` requires a live confirmation ID returned by `preview_order`. The ID is bound to its owner, expires after ten minutes, and is single-use. Genie adds an additional check: it only attempts placement after a separate, explicit affirmative user message. Carts are limited to one restaurant; closed restaurants are rejected.
+
+Any cart or profile change invalidates outstanding preview IDs. Starting a new preview replaces prior previews for that user. An explicit `max_total` is enforced at preview time; a profile's default budget guides suggestions but does not block a user-requested quantity such as an office order. Orders above ₹2,000 are flagged and Genie must ask for a separate confirmation before placement.
+
+When an order is placed through Genie, the browser opens a separate authenticated SSE stream and receives status changes through delivery or cancellation. Genie can also use `get_preferences` when the user asks for their usual or favorite order.
 
 ## Evals and tests
 
@@ -112,6 +118,7 @@ The eval runner executes all 40 supplied intents by default (or `EVAL_LIMIT=25` 
 - Genie conversation and MCP session state is in process memory with a 30-minute idle timeout; run a single agent instance or add shared storage before horizontal scaling.
 - When signup has no explicit coordinates, delivery ETA uses city-center coordinates; address geocoding is not included.
 - The order simulator advances orders after placement in a local process; it is a demo lifecycle, not a durable production job queue.
+- Preference suggestions are derived from recent order snapshots and are not a separately learned or editable preference profile.
 - This checkout is not configured with a production deployment. Configure hosted PostgreSQL, secrets, HTTPS, and service URLs before exposing it publicly.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for data flow, safety boundaries, and implementation details.

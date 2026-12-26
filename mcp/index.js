@@ -3,8 +3,9 @@ const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/ser
 const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/express.js');
 const axios = require('axios');
 const { randomUUID } = require('node:crypto');
+const path = require('node:path');
 const { z } = require('zod');
-require('dotenv').config();
+require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
 const API_URL = process.env.API_URL || 'http://localhost:3000/api';
 const HOST = process.env.HOST || '127.0.0.1';
@@ -30,7 +31,7 @@ const searchedRestaurantSchema = restaurantSchema.extend({
   min_dish_price: z.number().nullable(),
   max_dish_price: z.number().nullable(),
   min_prep_minutes: z.number().nullable(),
-  eta: z.number().optional(),
+  eta: z.number(),
 });
 const dishSchema = z.object({
   id: z.string(),
@@ -66,9 +67,9 @@ const tools = [
     inputSchema: z.object({
       cuisine: z.string().optional(),
       veg_only: z.boolean().optional(),
-      max_price: z.number().positive().optional(),
+      max_price: z.number().nonnegative().optional(),
       min_rating: z.number().min(0).max(5).optional(),
-      max_eta: z.number().positive().optional(),
+      max_eta: z.number().nonnegative().optional(),
     }),
     outputSchema: z.object({ restaurants: z.array(searchedRestaurantSchema) }),
     path: args => ({ method: 'get', path: '/restaurants/search', params: args }),
@@ -120,6 +121,37 @@ const tools = [
       total: z.number(),
     }),
     path: () => ({ method: 'get', path: '/cart' }),
+  },
+  {
+    name: 'get_preferences',
+    description: 'Get the authenticated user’s frequently ordered dishes and recent orders for preference-aware suggestions.',
+    inputSchema: z.object({}),
+    outputSchema: z.object({
+      favorites: z.array(z.object({
+        dish_id: z.string(),
+        name: z.string(),
+        restaurant_id: z.string(),
+        restaurant_name: z.string(),
+        order_count: z.number(),
+        quantity_ordered: z.number(),
+        last_order_at: z.string(),
+      })),
+      recent_orders: z.array(z.object({
+        order_id: z.string(),
+        status: z.string(),
+        created_at: z.string(),
+        restaurant_id: z.string(),
+        items: z.array(z.object({
+          dish_id: z.string(),
+          name: z.string(),
+          restaurant_id: z.string(),
+          restaurant_name: z.string(),
+          quantity: z.number(),
+          price: z.number(),
+        })),
+      })),
+    }),
+    path: () => ({ method: 'get', path: '/preferences' }),
   },
   {
     name: 'preview_order',
