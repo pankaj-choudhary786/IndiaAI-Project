@@ -2,11 +2,11 @@
 
 ## Services and data flow
 
-- **Commerce API** (`api/server.js`) owns authentication, user profiles, restaurants, menus, carts, previews, orders, tracking, and cancellation. PostgreSQL stores the users and seeded catalog. Profile diet/allergen rules are applied to restaurant search and menus and are rechecked when a dish is added and when the cart is previewed.
+- **Commerce API** (`commerce/server.js`) owns authentication, user profiles, restaurants, menus, carts, previews, orders, tracking, and cancellation. PostgreSQL stores the users and seeded catalog. Profile diet/allergen rules are applied to restaurant search and menus and are rechecked when a dish is added and when the cart is previewed.
 - **MCP server** (`mcp/index.js`) exposes commerce operations and per-user order preferences over stateless Streamable HTTP. It requires a Bearer token for every request and forwards that token to the API; the API verifies the JWT and scopes every cart/order operation by the token's user ID.
 - **Genie agent and UI** (`agent/server.js`, `public/`) send tool definitions to OpenAI for tool calling, stream assistant text and tool traces using SSE, and stream cart/preview updates to the browser. When users ask for their usual meal, Genie queries that user's past orders through MCP. After placement, the browser subscribes to an authenticated SSE order-status stream. Conversation history and pending confirmations are stored in the PostgreSQL `genie_sessions` table and expire after 30 minutes of inactivity. Each request creates and closes its own MCP client.
 - **Vercel entrypoint** (`index.js`) composes Genie, the commerce API, and MCP into one Express function; `public/` contains the CDN-served browser assets.
-- **Dataset** is resolved by `dataset.js` from `DATASET_DIR`, `data/`, or the sibling data folder. `api/seed.js` loads the supplied restaurant and dish JSON.
+- **Dataset** is resolved by `dataset.js` from `DATASET_DIR`, `data/`, or the sibling data folder. `scripts/seed.js` loads the supplied restaurant and dish JSON.
 - **Evals** (`evals/run-evals.js`) create isolated test users, run the sample requests through the actual Genie/MCP stack, score the stated expectations, and remove eval sessions/users after each intent.
 
 ## Commerce and order lifecycle

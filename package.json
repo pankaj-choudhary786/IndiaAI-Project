@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "start:api": "node api/server.js",
+    "start:api": "node commerce/server.js",
     "start:mcp": "node mcp/index.js",
     "start:genie": "node agent/server.js",
-    "db:init": "node api/init-db.js",
-    "db:seed": "node api/seed.js",
+    "db:init": "node scripts/init-db.js",
+    "db:seed": "node scripts/seed.js",
     "evals": "node evals/run-evals.js",
     "test": "node --test"
   },

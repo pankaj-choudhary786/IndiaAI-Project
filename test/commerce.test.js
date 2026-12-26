@@ -4,7 +4,7 @@ const {
   calculateEta,
   effectiveOrderLimit,
   invalidateUserPreviews,
-} = require('../api/commerce');
+} = require('../commerce/commerce');
 
 test('calculates travel ETA from distance and prep time', () => {
   assert.equal(calculateEta(20, 12.9716, 77.5946, 12.9716, 77.5946), 20);

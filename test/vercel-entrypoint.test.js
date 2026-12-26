@@ -22,14 +22,18 @@ test('unified Express entrypoint serves Genie assets, APIs, and stateless MCP', 
     });
   });
 
-  const [page, health, stylesheet] = await Promise.all([
+  const [page, health, stylesheet, favicon] = await Promise.all([
     fetch(origin),
     fetch(`${origin}/api/health`),
     fetch(`${origin}/styles.css`),
+    fetch(`${origin}/favicon.ico`),
   ]);
   assert.equal(page.status, 200);
+  assert.equal(new URL(page.url).pathname, '/index.html');
   assert.equal(health.status, 200);
   assert.equal(stylesheet.status, 200);
+  assert.equal(favicon.status, 200);
+  assert.equal(new URL(favicon.url).pathname, '/favicon.svg');
 
   await client.connect(transport);
   const { tools } = await client.listTools();

@@ -88,7 +88,7 @@ Then open `http://localhost:3012`. These environment overrides take precedence o
 
 ## Deploying on Vercel
 
-The repository includes a single Express entrypoint (`index.js`) for Genie, the commerce API, and `/mcp`; browser assets live in the root `public\` directory. Genie chat sessions are stored in PostgreSQL, MCP uses stateless Streamable HTTP, and order status advances from database timestamps when an order is tracked. This avoids relying on Vercel function memory or timers.
+The repository includes a single Express entrypoint (`index.js`) for Genie, the commerce API, and `/mcp`; the API implementation and database scripts live outside Vercel's special `api\` function directory, and browser assets live in root `public\`. Genie chat sessions are stored in PostgreSQL, MCP uses stateless Streamable HTTP, and order status advances from database timestamps when an order is tracked. This avoids relying on Vercel function memory or timers.
 
 1. Create a hosted PostgreSQL database (for example, Neon) and copy its pooled, TLS-enabled connection string. Extract the provided dataset locally as described above.
 2. In your ignored local `api\.env`, temporarily set `DATABASE_URL` to that hosted connection string and `DATASET_DIR` to the extracted dataset directory. Run `npm run db:init` and `npm run db:seed` from the repository root to create the schema (including `genie_sessions`) and load the catalogue. Keep the connection string private.

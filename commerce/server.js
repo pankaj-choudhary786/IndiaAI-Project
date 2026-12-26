@@ -12,7 +12,7 @@ const {
   effectiveOrderLimit,
   invalidateUserPreviews,
 } = require('./commerce');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
 const scrypt = promisify(scryptCallback);
 const app = express();
@@ -26,11 +26,6 @@ const CITY_COORDINATES = {
   chennai: { lat: 13.0827, lng: 80.2707 },
   pune: { lat: 18.5204, lng: 73.8567 },
 };
-if (!JWT_SECRET) {
-  console.error('FATAL: JWT_SECRET environment variable is required');
-  process.exit(1);
-}
-
 // Database connection
 const db = new Pool({
   connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/twiggy',
@@ -48,6 +43,9 @@ app.use(morgan('dev'));
 
 // Auth middleware
 const authenticateToken = (req, res, next) => {
+  if (!JWT_SECRET) {
+    return res.status(503).json({ error: 'Authentication is not configured' });
+  }
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
 
@@ -87,6 +85,13 @@ const authenticateToken = (req, res, next) => {
       res.status(503).json({ error: 'Could not validate account profile' });
     }
   });
+};
+
+const requireJwtSecret = (req, res, next) => {
+  if (!JWT_SECRET) {
+    return res.status(503).json({ error: 'Authentication is not configured' });
+  }
+  next();
 };
 
 function getUserCoordinates(user) {
@@ -151,7 +156,7 @@ async function verifyPassword(password, storedHash) {
 // ==================== AUTH & EVAL TOKEN ====================
 
 // Mandatory test endpoint: POST /api/eval/token
-app.post('/api/eval/token', async (req, res) => {
+app.post('/api/eval/token', requireJwtSecret, async (req, res) => {
   try {
     const { diet, allergens, city, budget, address, lat, lng } = req.body || {};
 
@@ -223,7 +228,7 @@ app.delete('/api/eval/user', authenticateToken, async (req, res) => {
 });
 
 // Signup
-app.post('/api/auth/signup', async (req, res) => {
+app.post('/api/auth/signup', requireJwtSecret, async (req, res) => {
   try {
     const { email, password, diet, allergens, city, budget, address, lat, lng } = req.body || {};
     if (typeof email !== 'string' || !email.trim() ||
@@ -276,7 +281,7 @@ app.post('/api/auth/signup', async (req, res) => {
 });
 
 // Login
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', requireJwtSecret, async (req, res) => {
   try {
     const { email, password } = req.body || {};
     if (typeof email !== 'string' || typeof password !== 'string') {
