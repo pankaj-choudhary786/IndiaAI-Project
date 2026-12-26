@@ -1,11 +1,40 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+  app,
   executeTool,
   isExplicitConfirmation,
   parseMaxTotal,
   sanitizeToolData,
 } = require('../agent/server');
+
+test('serves Genie HTML with working stylesheet, script, and runtime config routes', async t => {
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+  }));
+
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const page = await fetch(origin);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(html, /href="\.\/styles\.css"/);
+  assert.match(html, /src="\.\/app\.js"/);
+
+  const [stylesheet, script, config] = await Promise.all([
+    fetch(`${origin}/styles.css`),
+    fetch(`${origin}/app.js`),
+    fetch(`${origin}/config.js`),
+  ]);
+  assert.equal(stylesheet.status, 200);
+  assert.match(stylesheet.headers.get('content-type'), /text\/css/);
+  assert.match(await stylesheet.text(), /--green:/);
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /TWIGGY_CONFIG/);
+  assert.equal(config.status, 200);
+  assert.match(await config.text(), /window\.TWIGGY_CONFIG/);
+});
 
 test('order placement requires a separate explicit yes for the current preview', async () => {
   let toolCalls = 0;

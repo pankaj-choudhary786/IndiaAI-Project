@@ -1,5 +1,9 @@
 (() => {
   const API_URL = (window.TWIGGY_CONFIG && window.TWIGGY_CONFIG.apiUrl) || 'http://localhost:3000/api';
+  const GENIE_URL = window.location.protocol === 'file:'
+    ? 'http://localhost:3002'
+    : window.location.origin;
+  const genieUrl = path => new URL(path, GENIE_URL).toString();
   const $ = selector => document.querySelector(selector);
 
   const authPanel = $('#authPanel');
@@ -67,7 +71,7 @@
       orderTrackingController.abort();
       orderTrackingController = null;
     }
-    const result = await requestJson('/api/session', {
+    const result = await requestJson(genieUrl('/api/session'), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -238,7 +242,7 @@
 
     try {
       const response = await fetch(
-        `/api/orders/${encodeURIComponent(orderId)}/stream?session_id=${encodeURIComponent(sessionId)}`,
+        genieUrl(`/api/orders/${encodeURIComponent(orderId)}/stream?session_id=${encodeURIComponent(sessionId)}`),
         {
           headers: { Authorization: `Bearer ${bearerToken}`, Accept: 'text/event-stream' },
           signal: controller.signal,
@@ -294,7 +298,7 @@
     chatStatus.textContent = 'Genie is thinking…';
 
     try {
-      const response = await fetch('/api/chat', {
+      const response = await fetch(genieUrl('/api/chat'), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${bearerToken}`,
@@ -343,7 +347,7 @@
       orderTrackingController = null;
     }
     if (sessionId && bearerToken) {
-      await fetch(`/api/session/${encodeURIComponent(sessionId)}`, {
+      await fetch(genieUrl(`/api/session/${encodeURIComponent(sessionId)}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${bearerToken}` },
       }).catch(() => {});

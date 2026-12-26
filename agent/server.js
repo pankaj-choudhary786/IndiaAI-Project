@@ -33,7 +33,6 @@ const requiredTools = [
 ];
 
 app.use(express.json({ limit: '32kb' }));
-app.use(express.static(path.join(__dirname, 'public')));
 
 function bearerToken(req) {
   const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
@@ -361,6 +360,8 @@ app.get('/config.js', (req, res) => {
     `window.TWIGGY_CONFIG = ${JSON.stringify({ apiUrl: API_URL })};`
   );
 });
+
+app.use(express.static(path.join(__dirname, 'public')));
 
 app.post('/api/session', async (req, res) => {
   const token = bearerToken(req);

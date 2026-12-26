@@ -63,6 +63,29 @@ npm run start:genie
 
 `npm run start:genie` serves both the browser app and the SSE chat endpoint. The MCP server and Genie use `API_URL` for the commerce API; Genie uses `MCP_URL` for the MCP endpoint. For deployment, set the MCP server's `HOST=0.0.0.0` and configure `MCP_ALLOWED_HOSTS` to the accepted host names.
 
+Open Genie at its HTTP URL after starting all three services; do not double-click `agent\public\index.html` for a full ordering session. The page's relative stylesheet and script paths also work when the HTML is opened directly, but authentication and chat still need the running API and Genie services.
+
+If ports 3000 or 3001 are already occupied, use separate PowerShell terminals with alternate ports:
+
+```powershell
+# Terminal 1: commerce API
+$env:PORT = "3010"
+npm run start:api
+
+# Terminal 2: MCP server
+$env:API_URL = "http://127.0.0.1:3010/api"
+$env:MCP_PORT = "3011"
+npm run start:mcp
+
+# Terminal 3: Genie web app
+$env:API_URL = "http://127.0.0.1:3010/api"
+$env:MCP_URL = "http://127.0.0.1:3011/mcp"
+$env:GENIE_PORT = "3012"
+npm run start:genie
+```
+
+Then open `http://localhost:3012`. These environment overrides take precedence over values in `api\.env`.
+
 ## Accounts and test token
 
 Create a normal account in Genie or use:
