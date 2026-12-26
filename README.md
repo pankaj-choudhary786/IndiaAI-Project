@@ -132,9 +132,9 @@ npm test
 npm run evals
 ```
 
-The eval runner executes all 40 supplied intents by default (or `EVAL_LIMIT=25` through `40`) against the running API, MCP server, and Genie. It records task success, failed expected checks/constraint violations, MCP tool calls, end-to-end latency, token usage, and an estimated cost based on the configured per-million-token rates. Per-run details are written to `evals\latest-results.json`.
+The eval runner executes all 40 supplied intents by default (or `EVAL_LIMIT=25` through `40`) against the running API, MCP server, and Genie. It records task success, failed expected checks/constraint violations, MCP tool calls, end-to-end latency, token usage, and an estimated cost based on the configured per-million-token rates. Per-run details are written locally to `evals\latest-results.json`, which is ignored by Git.
 
-**Measured end-to-end eval results are pending.** They require a configured model key and a live seeded stack. Do not treat unit tests or an unconfigured/local run as an eval result. After running the suite, record the generated summary here before presenting results.
+This README describes how to reproduce the evaluation and does not publish a run-specific score. Treat a run as valid only after confirming it completed without model-provider or service errors; unit tests alone are not end-to-end evaluation results.
 
 ## Current limitations
 
