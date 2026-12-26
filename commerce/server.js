@@ -1,8 +1,7 @@
 const express = require('express');
 const { Pool } = require('pg');
 const jwt = require('jsonwebtoken');
-const { randomBytes, scrypt: scryptCallback, timingSafeEqual } = require('node:crypto');
-const { v4: uuidv4 } = require('uuid');
+const { randomBytes, randomUUID, scrypt: scryptCallback, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
 const morgan = require('morgan');
 const cors = require('cors');
@@ -177,7 +176,7 @@ app.post('/api/eval/token', requireJwtSecret, async (req, res) => {
 
     const cityName = city.trim();
     const coordinates = getUserCoordinates({ city: cityName, lat, lng }) || { lat: null, lng: null };
-    const email = `eval_${uuidv4()}@twiggy.test`;
+    const email = `eval_${randomUUID()}@twiggy.test`;
     const result = await db.query(
       `INSERT INTO users (email, diet_type, allergens, default_budget, city, address, lat, lng)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
@@ -787,13 +786,13 @@ app.post('/api/orders/preview', authenticateToken, async (req, res) => {
       userCoordinates.lng
     );
 
-    const confirmationId = uuidv4();
+    const confirmationId = randomUUID();
 
     await invalidateUserPreviews(userId, db);
     await db.query(
       `INSERT INTO orders (id, user_id, status, total_amount, confirmation_id, restaurant_id, items)
        VALUES ($1, $2, 'PREVIEW', $3, $4, $5, $6)`,
-      [uuidv4(), userId, total, confirmationId, restaurantId, JSON.stringify(items)]
+      [randomUUID(), userId, total, confirmationId, restaurantId, JSON.stringify(items)]
     );
 
     res.json({
