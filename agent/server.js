@@ -7,9 +7,10 @@ const { Pool } = require('pg');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { needsClarification } = require('./genie');
+const { getDeploymentOrigin } = require('../vercel-origin');
 require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
-const deploymentOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+const deploymentOrigin = getDeploymentOrigin(process.env);
 const API_URL = process.env.API_URL || (deploymentOrigin
   ? `${deploymentOrigin}/api`
   : 'http://localhost:3000/api');

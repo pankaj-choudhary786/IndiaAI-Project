@@ -143,6 +143,12 @@
       });
       await startSession(result.token);
     } catch (error) {
+      if (error.message === 'Email already exists') {
+        $('#loginForm').elements.namedItem('email').value = String(profile.email || '');
+        setAuthTab('login');
+        showAuthError('An account with this email already exists. Sign in to continue.');
+        return;
+      }
       showAuthError(error.message);
     }
   }

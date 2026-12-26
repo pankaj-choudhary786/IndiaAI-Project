@@ -3,7 +3,7 @@ const test = require('node:test');
 const { once } = require('node:events');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { app, createMcpServer, sanitizeToolOutput } = require('../mcp');
+const { app, createMcpServer, getToolErrorMessage, sanitizeToolOutput } = require('../mcp');
 
 test('registers every required MCP tool with input and output schemas', () => {
   const server = createMcpServer();
@@ -38,6 +38,13 @@ test('removes untrusted restaurant descriptions from MCP results', () => {
 
   assert.deepEqual(searchResult.restaurants[0], { id: 'R001', name: 'Cafe', city: 'Pune' });
   assert.deepEqual(menuResult.restaurant, { id: 'R001', name: 'Cafe' });
+});
+
+test('serializes object-valued upstream errors for MCP text content', () => {
+  assert.equal(
+    getToolErrorMessage({ response: { data: { error: { code: 'UPSTREAM_FAILURE' } } } }),
+    '{"code":"UPSTREAM_FAILURE"}'
+  );
 });
 
 test('serves the required tools to an authenticated Streamable HTTP client', async t => {

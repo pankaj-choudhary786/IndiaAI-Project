@@ -99,7 +99,7 @@ The repository includes a single Express entrypoint (`index.js`) for Genie, the 
    - `OPENAI_API_KEY`: a funded provider key to enable model-backed chat.
    - Optionally, `OPENAI_MODEL`, `OPENAI_INPUT_COST_PER_1M_USD`, and `OPENAI_OUTPUT_COST_PER_1M_USD` for your provider/model.
 
-The app derives its API and MCP URLs from the current Vercel deployment URL; do not set the local `API_URL` or `MCP_URL` values in Vercel. Verify the deployed `/health` response reports `"database":"connected"`, open the site and sign in, then create a test token by posting the documented profile JSON to `/api/eval/token`. Connect an MCP client to `https://<your-deployment>/mcp` with `Authorization: Bearer <token>`. Run a real Genie chat after confirming the provider key has available credit: `llmConfigured: true` only indicates that a key is configured, not that the provider will accept requests.
+In production, the app uses Vercel's stable project production hostname for its internal API and MCP calls; preview deployments use their own deployment hostname. This avoids calling a deployment-protected URL from inside a production function. Do not set the local `API_URL` or `MCP_URL` values in Vercel. Verify the deployed `/health` response reports `"database":"connected"`, `/api/health` reports `"llmConfigured":true`, and `/api/session` succeeds after sign-in. Connect an MCP client to `https://<your-deployment>/mcp` with `Authorization: Bearer <token>`. Run a real Genie chat after confirming the provider key has available credit: `llmConfigured: true` only indicates that a key is configured, not that the provider will accept requests.
 
 For a custom Vercel domain, set `MCP_ALLOWED_HOSTS` to the comma-separated custom hostnames accepted by the MCP endpoint.
 
@@ -111,6 +111,8 @@ Create a normal account in Genie or use:
 
 - `POST /api/auth/signup` with email, password (at least 8 characters), diet, allergens, city, address, and optional budget/coordinates.
 - `POST /api/auth/login` with email and password.
+
+Signup creates the account before Genie initializes the chat session. If session initialization fails and you retry signup with the same email, the API returns `409 Email already exists`; use the sign-in tab with that email instead.
 
 The test contract creates a fresh evaluation user for every request:
 
@@ -161,6 +163,6 @@ This README describes how to reproduce the evaluation and does not publish a run
 - When signup has no explicit coordinates, delivery ETA uses city-center coordinates; address geocoding is not included.
 - The order lifecycle advances when orders are tracked or listed, based on time since placement; it does not use a background job queue.
 - Preference suggestions are derived from recent order snapshots and are not a separately learned or editable preference profile.
-- This checkout still needs a hosted database, Vercel environment variables, and a funded model-provider key before it is a working public deployment.
+- The repository does not contain deployment credentials or guarantee that a hosted database is seeded or that the model provider has available credit. Verify the health endpoints and complete a sign-in, chat, and MCP smoke test on the actual deployment before submission.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for data flow, safety boundaries, and implementation details.

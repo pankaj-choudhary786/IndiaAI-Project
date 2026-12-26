@@ -4,6 +4,27 @@ const { once } = require('node:events');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const app = require('../index');
+const { getDeploymentOrigin } = require('../vercel-origin');
+
+test('uses the public production hostname for internal service calls', () => {
+  assert.equal(
+    getDeploymentOrigin({
+      VERCEL_ENV: 'production',
+      VERCEL_URL: 'deployment-hash.vercel.app',
+      VERCEL_PROJECT_PRODUCTION_URL: 'india-ai-project-vert.vercel.app',
+    }),
+    'https://india-ai-project-vert.vercel.app'
+  );
+
+  assert.equal(
+    getDeploymentOrigin({
+      VERCEL_ENV: 'preview',
+      VERCEL_URL: 'preview-hash.vercel.app',
+      VERCEL_PROJECT_PRODUCTION_URL: 'india-ai-project-vert.vercel.app',
+    }),
+    'https://preview-hash.vercel.app'
+  );
+});
 
 test('unified Express entrypoint serves Genie assets, APIs, and stateless MCP', async t => {
   const server = app.listen(0, '127.0.0.1');

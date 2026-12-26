@@ -4,9 +4,10 @@ const { createMcpExpressApp } = require('@modelcontextprotocol/sdk/server/expres
 const axios = require('axios');
 const path = require('node:path');
 const { z } = require('zod');
+const { getDeploymentOrigin } = require('../vercel-origin');
 require('dotenv').config({ path: path.join(__dirname, '..', 'api', '.env') });
 
-const deploymentOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+const deploymentOrigin = getDeploymentOrigin(process.env);
 const API_URL = process.env.API_URL || (deploymentOrigin
   ? `${deploymentOrigin}/api`
   : 'http://localhost:3000/api');
@@ -65,6 +66,11 @@ function sanitizeToolOutput(toolName, data) {
     safe.restaurant = restaurant;
   }
   return safe;
+}
+
+function getToolErrorMessage(error) {
+  const detail = error?.response?.data?.error ?? error?.message ?? 'MCP tool request failed';
+  return typeof detail === 'string' ? detail : JSON.stringify(detail);
 }
 
 const tools = [
@@ -239,7 +245,7 @@ function createMcpServer() {
           content: [{ type: 'text', text: JSON.stringify(safeResponse) }],
         };
       } catch (error) {
-        const message = error.response?.data?.error || error.message;
+        const message = getToolErrorMessage(error);
         return { isError: true, content: [{ type: 'text', text: message }] };
       }
     });
@@ -295,4 +301,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, createMcpServer, sanitizeToolOutput };
+module.exports = { app, createMcpServer, getToolErrorMessage, sanitizeToolOutput };

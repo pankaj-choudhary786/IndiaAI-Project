@@ -5,7 +5,7 @@
 - **Commerce API** (`commerce/server.js`) owns authentication, user profiles, restaurants, menus, carts, previews, orders, tracking, and cancellation. PostgreSQL stores the users and seeded catalog. Profile diet/allergen rules are applied to restaurant search and menus and are rechecked when a dish is added and when the cart is previewed.
 - **MCP server** (`mcp/index.js`) exposes commerce operations and per-user order preferences over stateless Streamable HTTP. It requires a Bearer token for every request and forwards that token to the API; the API verifies the JWT and scopes every cart/order operation by the token's user ID.
 - **Genie agent and UI** (`agent/server.js`, `public/`) send tool definitions to OpenAI for tool calling, stream assistant text and tool traces using SSE, and stream cart/preview updates to the browser. When users ask for their usual meal, Genie queries that user's past orders through MCP. After placement, the browser subscribes to an authenticated SSE order-status stream. Conversation history and pending confirmations are stored in the PostgreSQL `genie_sessions` table and expire after 30 minutes of inactivity. Each request creates and closes its own MCP client.
-- **Vercel entrypoint** (`index.js`) composes Genie, the commerce API, and MCP into one Express function; `public/` contains the CDN-served browser assets.
+- **Vercel entrypoint** (`index.js`) composes Genie, the commerce API, and MCP into one Express function; `public/` contains the CDN-served browser assets. Production internal API/MCP calls use `VERCEL_PROJECT_PRODUCTION_URL` to avoid deployment-protected per-deployment URLs; previews use `VERCEL_URL`.
 - **Dataset** is resolved by `dataset.js` from `DATASET_DIR`, `data/`, or the sibling data folder. `scripts/seed.js` loads the supplied restaurant and dish JSON.
 - **Evals** (`evals/run-evals.js`) create isolated test users, run the sample requests through the actual Genie/MCP stack, score the stated expectations, and remove eval sessions/users after each intent.
 
@@ -27,7 +27,7 @@ The confirmation ID remains server-side because the server must own expiry, user
 
 ## Operational limits and validation status
 
-- Hosted deployment requires PostgreSQL schema initialization and seeding before the first request. Genie uses the Vercel deployment URL to reach the API and MCP routes.
+- Hosted deployment requires PostgreSQL schema initialization and seeding before the first request. Health checks report database connectivity and model-key presence, but do not prove the catalogue is seeded or the model provider will accept requests.
 - Order status is advanced on track/history reads, not by a background worker. Genie tracking uses short SSE connections and reconnects before the Vercel function duration limit.
-- Address geocoding, persistent agent memory, and production deployment are not implemented.
+- Address geocoding and a separately learned or editable preference profile are not implemented. Hosting, database contents, and provider availability remain deployment-specific and need live smoke tests.
 - The focused automated tests cover MCP registration/auth, unified Vercel route composition, confirmation guards, prompt-injection sanitization, ETA and preview invalidation helpers, request parsing, and eval scoring. A full model-backed run of the sample intents is pending; see the README for setup and reporting steps.
