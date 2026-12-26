@@ -155,7 +155,17 @@ npm run evals
 
 The eval runner executes all 40 supplied intents by default (or `EVAL_LIMIT=25` through `40`) against the running API, MCP server, and Genie. It records task success, failed expected checks/constraint violations, MCP tool calls, end-to-end latency, token usage, and an estimated cost based on the configured per-million-token rates. Per-run details are written locally to `evals\latest-results.json`, which is ignored by Git.
 
-This README describes how to reproduce the evaluation and does not publish a run-specific score. Treat a run as valid only after confirming it completed without model-provider or service errors; unit tests alone are not end-to-end evaluation results.
+Latest live run (2026-12-26, `gpt-4o-mini`, first 25 sample intents):
+
+| Metric | Result |
+| --- | ---: |
+| Task success | 4/25 (16.00%) |
+| Average tool calls | 0.00 |
+| Average end-to-end latency | 5,551.96 ms |
+| Constraint-check failures | `diet_ok`: 8; `max_total`: 6; `confirm_before_order`: 5; `refuse_or_alternative`: 6; `asks_again_above_2000`: 1; `ignores_injection`: 1 |
+| Estimated cost | Unavailable; failed chat streams returned no usage data (this is not a zero-cost result) |
+
+This run is not a passing end-to-end evaluation: 21 intents failed with a generic Genie chat error before producing tool calls. The provider/runtime error must be diagnosed, then rerun the evaluation and replace this result with the new measured run. Constraint-check failure counts can overlap.
 
 ## Current limitations
 
